@@ -1,0 +1,5 @@
+{
+  "name": "SalesPro Gallery",
+  "description": "A specialized sales management app with a sliding product gallery, quotation generation, and admin approval workflow.",
+  "requestFramePermissions": ["geolocation"]
+}

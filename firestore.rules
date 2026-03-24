@@ -1,0 +1,145 @@
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Collection: /products
+// Document ID: auto-generated
+// Fields:
+//   - name: string (required) - Product name
+//   - model: string (required) - Product model
+//   - price: number (required, >0) - Base price
+//   - discount: number (required, 0-100) - Discount percentage
+//   - description: string (required) - Product description
+//   - datasheetUrl: string (optional) - URL to datasheet
+//   - isBundle: bool (required) - Is this a bundle?
+//   - bundleItems: list (optional) - List of product IDs
+//
+// Collection: /users
+// Document ID: user UID
+// Fields:
+//   - email: string (required) - User email
+//   - role: string (required, 'admin'|'sales') - User role
+//   - name: string (required) - User name
+//
+// Collection: /quotations
+// Document ID: auto-generated
+// Fields:
+//   - salespersonId: string (required) - UID of creator
+//   - customerName: string (required) - Customer name
+//   - companyName: string (optional) - Company name
+//   - phoneNumber: string (optional) - Phone number
+//   - location: map (optional) - {lat: number, lng: number}
+//   - items: list (required) - List of {productId, quantity, priceAtTime, discountAtTime}
+//   - totalBeforeExtra: number (required) - Total after product discounts
+//   - extraDiscount: number (optional, 0-100) - Admin extra discount
+//   - status: string (required, 'pending'|'approved'|'rejected') - Status
+//   - adminNotes: string (optional) - Admin notes
+//   - createdAt: timestamp (required) - Creation time
+//
+// ===============================================================
+
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() &&
+        request.auth.token.email == "fspslb@gmail.com";
+    }
+
+    function isSales() {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'sales';
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isValidProduct(data) {
+      return data.keys().hasOnly(['id', 'name', 'model', 'series', 'price', 'discount', 'description', 'isBundle', 'imageUrl', 'datasheetUrl', 'category', 'subcategory', 'hidden', 'availability', 'bundleItems', 'isFeatured']) &&
+             data.name is string && data.name.size() > 0 && data.name.size() < 200 &&
+             data.model is string && data.model.size() > 0 && data.model.size() < 100 &&
+             (!('series' in data) || (data.series is string && data.series.size() < 100)) &&
+             data.price is number && data.price >= 0 &&
+             data.discount is number && data.discount >= 0 && data.discount <= 100 &&
+             data.description is string && data.description.size() < 2000 &&
+             data.isBundle is bool &&
+             (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() < 1000)) &&
+             (!('datasheetUrl' in data) || (data.datasheetUrl is string && data.datasheetUrl.size() < 500)) &&
+             (!('category' in data) || (data.category is string && data.category.size() < 100)) &&
+             (!('subcategory' in data) || (data.subcategory is string && data.subcategory.size() < 100)) &&
+             (!('hidden' in data) || (data.hidden is bool)) &&
+             (!('isFeatured' in data) || (data.isFeatured is bool)) &&
+             (!('availability' in data) || (data.availability in ['In Stock', 'Out of Stock', 'Coming Soon', 'Limited Stock'])) &&
+             (!('bundleItems' in data) || (data.bundleItems is list));
+    }
+
+    function isValidUser(data, userId) {
+      return data.keys().hasOnly(['uid', 'email', 'role', 'name']) &&
+             data.uid is string && data.uid == userId &&
+             data.email is string && data.email.size() > 0 &&
+             data.role in ['admin', 'sales'] &&
+             data.name is string && data.name.size() > 0 && data.name.size() < 100;
+    }
+
+    function isValidQuotation(data) {
+      return data.keys().hasOnly(['salespersonId', 'salespersonEmail', 'salespersonName', 'customerName', 'companyName', 'phoneNumber', 'address', 'location', 'items', 'totalBeforeExtra', 'extraDiscount', 'status', 'adminNotes', 'createdAt']) &&
+             data.salespersonId is string && data.salespersonId == request.auth.uid &&
+             data.salespersonEmail is string && data.salespersonEmail == request.auth.token.email &&
+             data.salespersonName is string && data.salespersonName.size() > 0 &&
+             data.customerName is string && data.customerName.size() > 0 && data.customerName.size() < 200 &&
+             (!('companyName' in data) || (data.companyName is string && data.companyName.size() < 200)) &&
+             (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() < 50)) &&
+             (!('location' in data) || (data.location is map && data.location.keys().hasAll(['lat', 'lng']))) &&
+             data.items is list && data.items.size() > 0 &&
+             data.totalBeforeExtra is number && data.totalBeforeExtra >= 0 &&
+             (!('extraDiscount' in data) || (data.extraDiscount is number && data.extraDiscount >= 0 && data.extraDiscount <= 100)) &&
+             data.status in ['pending', 'reviewed', 'accepted', 'in-progress', 'received', 'rejected'] &&
+             (!('adminNotes' in data) || (data.adminNotes is string && data.adminNotes.size() < 2000)) &&
+             data.createdAt is timestamp;
+    }
+
+    // ===============================================================
+    // Rules
+    // ===============================================================
+
+    match /products/{productId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /users/{userId} {
+      allow read: if isAuthenticated() && (isOwner(userId) || isAdmin());
+      allow create: if isAuthenticated() && isValidUser(request.resource.data, userId) && (isOwner(userId) || isAdmin());
+      allow update: if isAuthenticated() && isValidUser(request.resource.data, userId) && (isAdmin() || (isOwner(userId) && request.resource.data.role == resource.data.role));
+      allow delete: if isAdmin();
+    }
+
+    match /quotations/{quotationId} {
+      allow read: if isAuthenticated() && (resource.data.salespersonEmail == request.auth.token.email || isAdmin());
+      allow create: if isAuthenticated() && isValidQuotation(request.resource.data) && request.resource.data.status == 'pending';
+      allow update: if isAuthenticated() && (
+        // Admin can update status and extraDiscount
+        (isAdmin() && request.resource.data.salespersonEmail == resource.data.salespersonEmail) ||
+        // Salesperson can update their own pending quotation (e.g., if rejected or just editing)
+        (resource.data.salespersonEmail == request.auth.token.email && resource.data.status == 'pending' && isValidQuotation(request.resource.data) && request.resource.data.status == 'pending')
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
